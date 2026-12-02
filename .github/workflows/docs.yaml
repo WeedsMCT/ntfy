@@ -1,36 +1,102 @@
-name: docs
+name: Build ntfy linux-s390x
+
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
+
 jobs:
-  publish-docs:
+  build:
     runs-on: ubuntu-latest
+
     steps:
-      -
-        name: Checkout ntfy code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      -
-        name: Checkout docs pages code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: binwiederhier/ntfy-docs.github.io
-          path: build/ntfy-docs.github.io
-          token: ${{secrets.NTFY_DOCS_PUSH_TOKEN}}
-          # Expires after 1 year, re-generate via
-          # User -> Settings -> Developer options -> Personal Access Tokens -> Fine Grained Token
-      -
-        name: Build docs
-        run: make docs
-      -
-        name: Copy generated docs
-        run: rsync -av --exclude CNAME --delete server/docs/ build/ntfy-docs.github.io/docs/
-      -
-        name: Publish docs
+      - name: Install tools
         run: |
-          cd build/ntfy-docs.github.io
-          git config user.name "GitHub Actions Bot"
-          git config user.email "<actions@github.com>"          
-          git add docs/
-          git commit -m "Updated docs"
-          git push origin main
+          sudo apt-get update
+          sudo apt-get install -y tar gzip file rsync
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Clone upstream ntfy
+        run: |
+          git clone https://github.com/binwiederhier/ntfy.git
+          cd ntfy
+          echo "Top-level directories:"
+          find . -maxdepth 1 -type d | sort
+          echo
+          echo "server/server.go around embed lines:"
+          nl -ba server/server.go | sed -n '160,172p'
+          echo
+          echo "web directory:"
+          find web -maxdepth 2 | sort | head -200
+
+      - name: Build web assets if present
+        run: |
+          cd ntfy
+          if [ -f web/package.json ]; then
+            cd web
+            npm install
+            npm run build || npm run dist || true
+            echo "Web build outputs:"
+            find . -maxdepth 3 -type d | sort
+            find . -maxdepth 3 -type f | sort | head -200
+          else
+            echo "No web/package.json found, skipping frontend build"
+          fi
+
+      - name: Prepare embedded docs and site
+        run: |
+          cd ntfy
+
+          mkdir -p server/docs
+          rsync -a docs/ server/docs/
+
+          mkdir -p server/site
+
+          if [ -d web/build ]; then
+            echo "Using web/build"
+            rsync -a web/build/ server/site/
+          elif [ -d web/dist ]; then
+            echo "Using web/dist"
+            rsync -a web/dist/ server/site/
+          elif [ -d web/public ]; then
+            echo "Using web/public"
+            rsync -a web/public/ server/site/
+          else
+            echo "No recognised built web output found; copying raw web directory as fallback"
+            rsync -a web/ server/site/
+          fi
+
+          echo
+          echo "Prepared server/docs:"
+          find server/docs -maxdepth 2 -type f | sort | head -100
+          echo
+          echo "Prepared server/site:"
+          find server/site -maxdepth 2 -type f | sort | head -100
+
+      - name: Build linux/s390x binary
+        run: |
+          cd ntfy
+          GOOS=linux GOARCH=s390x CGO_ENABLED=0 go build -o ntfy .
+
+      - name: Show binary details
+        run: |
+          cd ntfy
+          file ntfy
+
+      - name: Package binary
+        run: |
+          tar czf ntfy-linux-s390x.tar.gz -C ntfy ntfy
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ntfy-linux-s390x
+          path: ntfy-linux-s390x.tar.gz
+
